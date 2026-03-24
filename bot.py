@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Бот для поиска Telegram каналов через поисковые системы.
+Бот для поиска Telegram каналов через Яндекс.
 Работает через Bot API, не требует авторизации.
 """
 
@@ -24,19 +24,16 @@ ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'silverzen')
 # Файл для сохранения каналов
 CHANNELS_FILE = "channels.txt"
 
-# Настройки поиска
-SEARCH_ENGINES = [
-    {
-        'name': 'Google',
-        'url': 'https://www.google.com/search?q=site:t.me+{}&num=50',
-        'headers': {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
-    },
-    {
-        'name': 'DuckDuckGo',
-        'url': 'https://html.duckduckgo.com/html/?q=site:t.me+{}',
-        'headers': {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+# Настройки поиска (только Яндекс)
+SEARCH_ENGINE = {
+    'name': 'Yandex',
+    'url': 'https://yandex.ru/search/?text=site:t.me+{}&lr=213',
+    'headers': {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3',
     }
-]
+}
 
 logging.basicConfig(
     level=logging.INFO,
@@ -46,10 +43,10 @@ logger = logging.getLogger(__name__)
 
 
 class ChannelSearcher:
-    """Класс для поиска каналов через поисковики"""
+    """Класс для поиска каналов через Яндекс"""
     
     def __init__(self):
-        self.channels = set()  # используем set для уникальности
+        self.channels = set()
         self.load_channels()
     
     def load_channels(self):
@@ -82,63 +79,62 @@ class ChannelSearcher:
         if match:
             username = match.group(1)
             # Пропускаем служебные
-            if username not in ['s', 'joinchat', 'share', 'login', 'auth']:
+            if username not in ['s', 'joinchat', 'share', 'login', 'auth', 'search']:
                 return username
         return None
     
-    def search_google(self, keyword: str) -> list:
-        """Поиск через Google"""
+    def search_yandex(self, keyword: str, max_pages: int = 2) -> list:
+        """Поиск через Яндекс с пагинацией"""
         results = []
-        try:
-            url = SEARCH_ENGINES[0]['url'].format(quote(keyword))
-            headers = SEARCH_ENGINES[0]['headers']
-            
-            response = requests.get(url, headers=headers, timeout=15)
-            
-            if response.status_code == 200:
+        
+        for page in range(max_pages):
+            try:
+                # Формируем URL с пагинацией
+                if page == 0:
+                    url = SEARCH_ENGINE['url'].format(quote(keyword))
+                else:
+                    url = SEARCH_ENGINE['url'].format(quote(keyword)) + f"&p={page}"
+                
+                headers = SEARCH_ENGINE['headers']
+                
+                logger.info(f"Запрос к Яндексу: {url}")
+                response = requests.get(url, headers=headers, timeout=15)
+                
+                if response.status_code != 200:
+                    logger.warning(f"Яндекс вернул код {response.status_code}")
+                    continue
+                
                 soup = BeautifulSoup(response.text, 'html.parser')
                 
-                # Ищем ссылки в результатах Google
+                # Ищем все ссылки
                 for link in soup.find_all('a', href=True):
                     href = link['href']
-                    # Google оборачивает ссылки в /url?q=
-                    if '/url?q=' in href:
-                        match = re.search(r'/url\?q=(https?://[^&]+)', href)
-                        if match:
-                            url = match.group(1)
-                            username = self.extract_username(url)
-                            if username and username not in results:
-                                results.append(username)
-                    else:
+                    
+                    # Прямая ссылка на t.me
+                    if 't.me/' in href and not href.startswith('/'):
                         username = self.extract_username(href)
                         if username and username not in results:
                             results.append(username)
-                            
-        except Exception as e:
-            logger.error(f"Ошибка поиска в Google: {e}")
-        
-        return results
-    
-    def search_duckduckgo(self, keyword: str) -> list:
-        """Поиск через DuckDuckGo"""
-        results = []
-        try:
-            url = SEARCH_ENGINES[1]['url'].format(quote(keyword))
-            headers = SEARCH_ENGINES[1]['headers']
-            
-            response = requests.get(url, headers=headers, timeout=15)
-            
-            if response.status_code == 200:
-                soup = BeautifulSoup(response.text, 'html.parser')
+                            logger.info(f"  Найден: @{username}")
+                    
+                    # Ссылка через редирект Яндекса
+                    elif 'yandex.ru/redir' in href or 'yandex.ru/click' in href:
+                        # Извлекаем реальную ссылку
+                        match = re.search(r'url=(https?://[^&]+)', href)
+                        if match:
+                            real_url = match.group(1)
+                            username = self.extract_username(real_url)
+                            if username and username not in results:
+                                results.append(username)
+                                logger.info(f"  Найден: @{username}")
                 
-                for link in soup.find_all('a', href=True):
-                    href = link['href']
-                    username = self.extract_username(href)
-                    if username and username not in results:
-                        results.append(username)
-                        
-        except Exception as e:
-            logger.error(f"Ошибка поиска в DuckDuckGo: {e}")
+                # Небольшая задержка между страницами
+                if page < max_pages - 1:
+                    import time
+                    time.sleep(1)
+                    
+            except Exception as e:
+                logger.error(f"Ошибка поиска в Яндексе (страница {page}): {e}")
         
         return results
     
@@ -146,38 +142,31 @@ class ChannelSearcher:
         """Поиск по одному ключевому слову"""
         results = {
             'keyword': keyword,
-            'google': [],
-            'duckduckgo': [],
+            'found': [],
             'total': 0,
             'new': 0
         }
         
         if callback:
-            callback(f"🔍 Ищу: {keyword}")
+            # Используем await-safe вызов
+            import asyncio
+            asyncio.create_task(callback(f"🔍 Ищу: {keyword}"))
         
-        # Поиск в Google
+        # Поиск в Яндексе
         if callback:
-            callback(f"   📊 Google...")
-        google_results = self.search_google(keyword)
-        results['google'] = google_results
+            asyncio.create_task(callback(f"   📊 Яндекс..."))
         
-        # Поиск в DuckDuckGo
-        if callback:
-            callback(f"   📊 DuckDuckGo...")
-        ddg_results = self.search_duckduckgo(keyword)
-        results['duckduckgo'] = ddg_results
-        
-        # Объединяем результаты
-        all_found = set(google_results + ddg_results)
-        results['total'] = len(all_found)
+        yandex_results = self.search_yandex(keyword)
+        results['found'] = yandex_results
+        results['total'] = len(yandex_results)
         
         # Добавляем новые
-        for username in all_found:
+        for username in yandex_results:
             if username not in self.channels:
                 self.channels.add(username)
                 results['new'] += 1
                 if callback:
-                    callback(f"   ✅ + @{username}")
+                    asyncio.create_task(callback(f"   ✅ + @{username}"))
         
         return results
     
@@ -241,9 +230,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     await update.message.reply_text(
         f"🤖 *Бот для поиска Telegram каналов*\n\n"
-        f"Я ищу каналы через поисковые системы:\n"
-        f"• Google\n"
-        f"• DuckDuckGo\n\n"
+        f"Я ищу каналы через поисковую систему Яндекс.\n\n"
         f"📊 *В базе:* {len(searcher.get_channels_list())} каналов\n\n"
         f"*Как использовать:*\n"
         f"1. Нажми 'Поиск'\n"
@@ -372,17 +359,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     stats = searcher.search_by_keywords(keywords, send_status)
     
-    await update.message.reply_text(
+    # Формируем результат
+    result_text = (
         f"🎉 *Поиск завершен!*\n\n"
         f"📊 *Результаты:*\n"
         f"• Всего найдено: {stats['total_found']}\n"
         f"• Добавлено новых: {stats['total_new']}\n"
         f"• Всего в базе: {len(searcher.get_channels_list())}\n\n"
-        f"🔑 *По ключевым словам:*\n" +
-        "\n".join([f"  • {kw}: {data['total']} каналов" for kw, data in stats['by_keyword'].items()]) +
-        f"\n\nИспользуйте /start для продолжения.",
-        parse_mode='Markdown'
+        f"🔑 *По ключевым словам:*\n"
     )
+    
+    for kw, data in stats['by_keyword'].items():
+        if data['total'] > 0:
+            result_text += f"  • {kw}: {data['total']} каналов\n"
+        else:
+            result_text += f"  • {kw}: ничего не найдено\n"
+    
+    result_text += f"\nИспользуйте /start для продолжения."
+    
+    await update.message.reply_text(result_text, parse_mode='Markdown')
 
 
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -395,7 +390,8 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"📊 *Статистика*\n\n"
         f"📝 Каналов в базе: {len(channels)}\n"
-        f"📁 Файл: {CHANNELS_FILE}",
+        f"📁 Файл: {CHANNELS_FILE}\n"
+        f"🔍 Поисковик: Яндекс",
         parse_mode='Markdown'
     )
 
